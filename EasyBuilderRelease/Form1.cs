@@ -5,13 +5,15 @@ namespace EasyBuilderRelease
 {
     public partial class Form1 : Form
     {
-        private const string ReleaseFolderPrefix = "COMERCIO_FACIL_RELEASE_";
-        private const string ReleaseGitPathspec = "COMERCIO_FACIL_RELEASE_*";
+        private const int MaxVisibleLogCharacters = 120_000;
         private const string DefaultBlazorProjectPath = @"C:\Users\PEDRO\Desktop\EasyPRO\EasyLoginBase\EasyLoginBase.WebAppBlazor\EasyLoginBase.WebAppBlazor.csproj";
         private const string DefaultWindowsFormsProjectPath = @"C:\Users\PEDRO\Desktop\EasyPRO\EasyModuloPontoVendaDesktop\EasyModuloPontoVendaDesktop\EasyModuloPontoVendaDesktop.csproj";
         private readonly ReleaseRunner _releaseRunner = new();
         private readonly List<ReleaseItem> _releaseItems = [];
         private readonly LastReleaseStore _lastReleaseStore = new(GetLocalDataDirectory());
+        private readonly object _pendingLogsLock = new();
+        private readonly Dictionary<TextBox, StringBuilder> _pendingLogs = [];
+        private readonly System.Windows.Forms.Timer _logFlushTimer;
         private bool _isRunning;
         private bool _isGitRunning;
         private string? _lastReleaseRoot;
@@ -37,7 +39,13 @@ namespace EasyBuilderRelease
         public Form1()
         {
             InitializeComponent();
+            _logFlushTimer = new System.Windows.Forms.Timer(components!) { Interval = 100 };
+            _logFlushTimer.Tick += (_, _) => FlushPendingLogs();
+            _logFlushTimer.Start();
             ConfigureMainTabs();
+            _releaseMonitorTimer = new System.Windows.Forms.Timer(components!) { Interval = 1000 };
+            _releaseMonitorTimer.Tick += (_, _) => RefreshMonitoring();
+            _releaseMonitorTimer.Start();
         }
 
         private void Form1_Load(object sender, EventArgs e)
@@ -46,8 +54,8 @@ namespace EasyBuilderRelease
             LoadLastReleaseItems();
             LoadDefaultReleaseProjects();
             RefreshReleaseList();
+            LoadPreviousMonitoringState();
             AppendSummary("Selecione os projetos .csproj e clique em Release em fila ou Release paralelo.");
-            _ = RefreshGitHistoryAsync();
         }
 
         private void ConfigureMainTabs()
@@ -79,6 +87,13 @@ namespace EasyBuilderRelease
             Controls.Add(_mainTabControl);
             _mainTabControl.TabPages.Add(releaseTabPage);
             _mainTabControl.TabPages.Add(gitTabPage);
+            _mainTabControl.SelectedIndexChanged += async (_, _) =>
+            {
+                if (_mainTabControl.SelectedTab == gitTabPage && _gitRoot is null)
+                {
+                    await RefreshGitHistoryAsync();
+                }
+            };
 
             foreach (var control in releaseControls)
             {
@@ -178,6 +193,7 @@ namespace EasyBuilderRelease
             releaseTabPage.Controls.Add(_windowsFormsProjectTextBox);
             releaseTabPage.Controls.Add(_windowsFormsButton);
 
+            ConfigureMonitoringControls(releaseTabPage);
             ConfigureReleaseLogPanel();
             releaseTabPage.Resize += (_, _) => LayoutReleaseTab(releaseTabPage);
             LayoutReleaseTab(releaseTabPage);
@@ -203,6 +219,7 @@ namespace EasyBuilderRelease
             const int inputHeight = 23;
             const int actionHeight = 25;
             const int summaryHeight = 104;
+            const int healthHeight = 76;
             const int minListHeight = 120;
             const int minLogWidth = 430;
             const int leftWidth = 600;
@@ -241,11 +258,17 @@ namespace EasyBuilderRelease
                 + gap
                 + actionHeight
                 + gap
+                + actionHeight
+                + gap
+                + healthHeight
+                + gap
                 + summaryHeight
                 + margin;
             var contentHeight = Math.Max(viewHeight, minimumContentHeight);
             var summaryTop = contentHeight - margin - summaryHeight;
-            var releaseButtonsTop = summaryTop - gap - actionHeight;
+            var healthTop = summaryTop - gap - healthHeight;
+            var monitoringControlsTop = healthTop - gap - actionHeight;
+            var releaseButtonsTop = monitoringControlsTop - gap - actionHeight;
             var removeButtonTop = releaseButtonsTop - gap - actionHeight;
             var listHeight = Math.Max(minListHeight, removeButtonTop - gap - listTop);
 
@@ -256,6 +279,7 @@ namespace EasyBuilderRelease
             button6.SetBounds(margin, releaseButtonsTop, releaseButtonWidth, actionHeight);
             button2.SetBounds(margin + releaseButtonWidth + gap, releaseButtonsTop, releaseButtonWidth, actionHeight);
             _summaryLogTextBox.SetBounds(margin, summaryTop, leftWidth, summaryHeight);
+            LayoutMonitoringControls(margin, monitoringControlsTop, healthTop, leftWidth);
 
             var logsLeft = margin + leftWidth + gap;
             var logsWidth = Math.Max(minLogWidth, contentWidth - logsLeft - margin);
@@ -585,65 +609,82 @@ namespace EasyBuilderRelease
                 return;
             }
 
+            _runOptions = new ReleaseRunOptions
+            {
+                MauiTimeout = TimeSpan.FromMinutes((double)(_mauiTimeoutInput?.Value ?? 180)),
+                OtherTimeout = TimeSpan.FromMinutes((double)(_otherTimeoutInput?.Value ?? 60))
+            };
+            _releaseCancellation = new CancellationTokenSource();
+            _runMonitor = null;
+            _runState = "Executando";
+            _monitorSaveError = null;
             _isRunning = true;
             SetControlsEnabled(false);
             ClearLogs();
 
-            string releaseRoot;
             try
             {
-                releaseRoot = CreateReleaseRoot();
+                var releaseRoot = CreateReleaseRoot();
+                var logsDirectory = ReleaseLayout.CreateRunLogsDirectory(releaseRoot);
+
+                AppendSummary($"Release: {releaseRoot}");
+                AppendSummary(runParallel
+                    ? "Executando builds em paralelo..."
+                    : "Executando builds em fila...");
+
+                foreach (var item in _releaseItems)
+                {
+                    item.OutputDirectory = Path.Combine(releaseRoot, ReleaseLayout.GetRelativeOutputDirectory(item.Kind, item.ProjectFile));
+                    item.PrepareForRun();
+                }
+
+                RefreshReleaseList();
+                _runMonitor = new ReleaseRunMonitor(releaseRoot, logsDirectory, _releaseItems, _runOptions, runParallel);
+                SaveLastReleaseItems(releaseRoot);
+                SaveMonitoringState();
+                UpdateMonitoringView();
+
+                var results = new List<ReleaseRunResult>();
+                results.AddRange(await RunReleaseItemsAsync(runParallel, logsDirectory));
+
+                WriteManifest(releaseRoot, logsDirectory, results);
+                SaveLastReleaseItems(releaseRoot);
+                _runState = results.Any(result => result.ProcessCleanupFailed) ? "Falhou"
+                    : _releaseCancellation.IsCancellationRequested ? "Cancelado"
+                    : results.All(result => result.Succeeded) ? "Concluido" : "Concluido com falhas";
+                AppendSummary($"Manifesto: {Path.Combine(releaseRoot, "manifesto-release.txt")}");
+                AppendSummary(_runState switch
+                {
+                    "Concluido" => "Release finalizado com sucesso.",
+                    "Cancelado" => "Release cancelado. Consulte os resultados de cada projeto.",
+                    _ => "Release finalizado com falhas. Consulte os logs."
+                });
+
+                OpenReleaseFolder(releaseRoot);
             }
             catch (Exception ex)
             {
-                _isRunning = false;
-                SetControlsEnabled(true);
-                AppendSummary($"Nao foi possivel preparar a pasta de release: {ex.Message}");
-                return;
-            }
-
-            var logsDirectory = Path.Combine(releaseRoot, "logs");
-            Directory.CreateDirectory(logsDirectory);
-
-            AppendSummary($"Release: {releaseRoot}");
-            AppendSummary(runParallel
-                ? "Executando builds em paralelo..."
-                : "Executando builds em fila...");
-
-            foreach (var item in _releaseItems)
-            {
-                item.OutputDirectory = Path.Combine(releaseRoot, item.Kind.OutputFolderName());
-                item.Status = "Aguardando";
-                item.ExitCode = null;
-            }
-
-            RefreshReleaseList();
-
-            var results = new List<ReleaseRunResult>();
-            try
-            {
-                results.AddRange(await RunReleaseItemsAsync(runParallel, logsDirectory));
+                _runState = "Falhou";
+                foreach (var item in _releaseItems.Where(item => item.FinishedAt is null))
+                {
+                    item.Status = "Interrompido";
+                    item.FinishedAt = DateTimeOffset.Now;
+                    item.Message = ex.Message;
+                }
+                AppendSummary($"Nao foi possivel concluir o release: {ex.Message}");
             }
             finally
             {
+                _runMonitor?.Finish(_runState);
+                SaveMonitoringState();
+                UpdateMonitoringView();
+                RefreshReleaseList();
+                FlushPendingLogs();
                 _isRunning = false;
                 SetControlsEnabled(true);
+                _releaseCancellation.Dispose();
+                _releaseCancellation = null;
             }
-
-            WriteManifest(releaseRoot, results);
-            SaveLastReleaseItems(releaseRoot);
-            AppendSummary($"Manifesto: {Path.Combine(releaseRoot, "manifesto-release.txt")}");
-            if (results.All(result => result.Succeeded))
-            {
-                AppendSummary("Release finalizado com sucesso.");
-                await CommitReleaseAsync(releaseRoot);
-            }
-            else
-            {
-                AppendSummary("Release finalizado com falhas. Commit nao executado.");
-            }
-
-            OpenReleaseFolder(releaseRoot);
         }
 
         private async Task<IReadOnlyCollection<ReleaseRunResult>> RunReleaseItemsAsync(bool runParallel, string logsDirectory)
@@ -694,6 +735,11 @@ namespace EasyBuilderRelease
 
             foreach (var item in OrderReleaseItemsForDependencies())
             {
+                if (_releaseCancellation?.IsCancellationRequested == true)
+                {
+                    results.Add(CreateBlockedReleaseResult(item, logsDirectory, "Cancelado antes de iniciar.", cancelled: true));
+                    continue;
+                }
                 if (item.Kind == ReleaseKind.BlazorWeb)
                 {
                     if (apiResult is null)
@@ -734,6 +780,10 @@ namespace EasyBuilderRelease
             Task<ReleaseRunResult>? apiTask,
             string logsDirectory)
         {
+            if (_releaseCancellation?.IsCancellationRequested == true)
+            {
+                return CreateBlockedReleaseResult(item, logsDirectory, "Cancelado antes de iniciar.", cancelled: true);
+            }
             if (apiTask is null)
             {
                 return CreateBlockedReleaseResult(
@@ -744,6 +794,10 @@ namespace EasyBuilderRelease
 
             AppendSummary("Blazor WebApp: aguardando API concluir.");
             var apiResult = await apiTask;
+            if (_releaseCancellation?.IsCancellationRequested == true)
+            {
+                return CreateBlockedReleaseResult(item, logsDirectory, "Cancelado antes de iniciar.", cancelled: true);
+            }
             if (!apiResult.Succeeded)
             {
                 return CreateBlockedReleaseResult(
@@ -776,27 +830,41 @@ namespace EasyBuilderRelease
                 item,
                 logsDirectory,
                 GetLogWriter(item.Kind),
-                AppendSummary);
-            UpdateItemStatus(item, result.Succeeded ? "Concluido" : "Falhou");
+                AppendSummary,
+                _releaseCancellation?.Token ?? CancellationToken.None,
+                _runOptions);
+            if (result.ProcessCleanupFailed)
+            {
+                _releaseCancellation?.Cancel();
+                AppendSummary("Fila interrompida: um processo nao pode ser encerrado. Confira o PID registrado no acompanhamento.");
+            }
+            UpdateItemStatus(item, item.Status);
             return result;
         }
 
         private ReleaseRunResult CreateBlockedReleaseResult(
             ReleaseItem item,
             string logsDirectory,
-            string reason)
+            string reason,
+            bool cancelled = false)
         {
-            Directory.CreateDirectory(logsDirectory);
-
             var logFile = Path.Combine(logsDirectory, item.Kind.LogFileName());
             var commandText = item.CommandText;
             var lines = new[]
             {
                 $"[{DateTime.Now:HH:mm:ss}] {commandText}",
-                $"[{DateTime.Now:HH:mm:ss}] BLOQUEADO: {reason}"
+                $"[{DateTime.Now:HH:mm:ss}] {(cancelled ? "CANCELADO" : "BLOQUEADO")}: {reason}"
             };
 
-            File.WriteAllLines(logFile, lines, new UTF8Encoding(false));
+            try
+            {
+                Directory.CreateDirectory(logsDirectory);
+                File.WriteAllLines(logFile, lines, new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                reason += $" Nao foi possivel gravar o log: {ex.Message}";
+            }
 
             var writeItemLog = GetLogWriter(item.Kind);
             foreach (var line in lines)
@@ -804,16 +872,20 @@ namespace EasyBuilderRelease
                 writeItemLog(line);
             }
 
-            item.ExitCode = -1;
-            UpdateItemStatus(item, "Bloqueado");
-            AppendSummary($"{item.Kind.DisplayName()}: bloqueado. {reason}");
+            item.ExitCode = cancelled ? -3 : -1;
+            item.FinishedAt = DateTimeOffset.Now;
+            item.Message = reason;
+            UpdateItemStatus(item, cancelled ? "Cancelado" : "Bloqueado");
+            AppendSummary($"{item.Kind.DisplayName()}: {item.Status}. {reason}");
 
             return new ReleaseRunResult
             {
                 Item = item,
                 LogFile = logFile,
                 CommandText = commandText,
-                ExitCode = -1,
+                ExitCode = item.ExitCode.Value,
+                Cancelled = cancelled,
+                ErrorMessage = reason,
                 Succeeded = false
             };
         }
@@ -877,7 +949,7 @@ namespace EasyBuilderRelease
             else
             {
                 existing.ProjectFile = dialog.FileName;
-                existing.OutputDirectory = kind.OutputFolderName();
+                existing.OutputDirectory = ReleaseLayout.GetRelativeOutputDirectory(kind, dialog.FileName);
                 existing.Status = "Pronto";
                 existing.ExitCode = null;
             }
@@ -943,6 +1015,8 @@ namespace EasyBuilderRelease
             }
 
             _lastReleaseRoot = settings.LastReleaseRoot;
+            if (_mauiTimeoutInput is not null) _mauiTimeoutInput.Value = Math.Clamp(settings.MauiTimeoutMinutes, 1, 1440);
+            if (_otherTimeoutInput is not null) _otherTimeoutInput.Value = Math.Clamp(settings.OtherTimeoutMinutes, 1, 1440);
 
             var loaded = 0;
             var skipped = 0;
@@ -1035,6 +1109,8 @@ namespace EasyBuilderRelease
             {
                 SavedAt = DateTime.Now,
                 LastReleaseRoot = _lastReleaseRoot,
+                MauiTimeoutMinutes = (int)(_mauiTimeoutInput?.Value ?? 180),
+                OtherTimeoutMinutes = (int)(_otherTimeoutInput?.Value ?? 60),
                 Projects = _releaseItems
                     .OrderBy(item => item.Kind)
                     .Select(item => new LastReleaseProject
@@ -1134,6 +1210,10 @@ namespace EasyBuilderRelease
 
         private void ClearLogs()
         {
+            lock (_pendingLogsLock)
+            {
+                _pendingLogs.Clear();
+            }
             ResetLogTextBoxes();
         }
 
@@ -1151,13 +1231,47 @@ namespace EasyBuilderRelease
 
         private void AppendLog(TextBox textBox, string line)
         {
-            BeginInvokeIfNeeded(() =>
+            lock (_pendingLogsLock)
             {
-                textBox.AppendText(line);
-                textBox.AppendText(Environment.NewLine);
+                if (!_pendingLogs.TryGetValue(textBox, out var pending))
+                {
+                    pending = new StringBuilder();
+                    _pendingLogs.Add(textBox, pending);
+                }
+
+                pending.AppendLine(line);
+                if (pending.Length > MaxVisibleLogCharacters)
+                {
+                    pending.Remove(0, pending.Length - MaxVisibleLogCharacters);
+                }
+            }
+        }
+
+        private void FlushPendingLogs()
+        {
+            KeyValuePair<TextBox, string>[] batches;
+            lock (_pendingLogsLock)
+            {
+                batches = _pendingLogs.Select(pair => KeyValuePair.Create(pair.Key, pair.Value.ToString())).ToArray();
+                _pendingLogs.Clear();
+            }
+
+            foreach (var (textBox, text) in batches)
+            {
+                if (textBox.IsDisposed)
+                {
+                    continue;
+                }
+
+                textBox.AppendText(text);
+                if (textBox.TextLength > MaxVisibleLogCharacters)
+                {
+                    textBox.Select(0, textBox.TextLength - MaxVisibleLogCharacters);
+                    textBox.SelectedText = "";
+                }
                 textBox.SelectionStart = textBox.TextLength;
                 textBox.ScrollToCaret();
-            });
+            }
         }
 
         private void BeginInvokeIfNeeded(Action action)
@@ -1195,6 +1309,9 @@ namespace EasyBuilderRelease
                 _windowsFormsButton.Enabled = enabled;
             }
             listView1.Enabled = enabled;
+            if (_mauiTimeoutInput is not null) _mauiTimeoutInput.Enabled = enabled;
+            if (_otherTimeoutInput is not null) _otherTimeoutInput.Enabled = enabled;
+            if (_cancelReleaseButton is not null) _cancelReleaseButton.Enabled = !enabled;
             SetGitControlsEnabled(enabled);
         }
 
@@ -1486,7 +1603,7 @@ namespace EasyBuilderRelease
             SetGitStatus("Checkout bloqueado: existem alteracoes pendentes.");
 
             MessageBox.Show(
-                "Existem alteracoes pendentes no repositorio. Faca commit, push ou descarte essas alteracoes antes de fazer checkout.",
+                "Existem alteracoes pendentes no repositorio. Checkout bloqueado para preservar os arquivos locais.",
                 "Checkout bloqueado",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
@@ -1616,52 +1733,7 @@ namespace EasyBuilderRelease
         private string CreateReleaseRoot()
         {
             var baseDirectory = FindProjectRoot() ?? AppContext.BaseDirectory;
-            var removedReleaseCount = DeleteExistingReleaseDirectories(baseDirectory);
-            if (removedReleaseCount > 0)
-            {
-                AppendSummary($"{removedReleaseCount} pasta(s) de release antiga(s) removida(s).");
-            }
-
-            var baseName = $"{ReleaseFolderPrefix}{DateTime.Now:yyyy-MM-dd_HHmmss}";
-            var releaseRoot = Path.Combine(baseDirectory, baseName);
-
-            if (!Directory.Exists(releaseRoot))
-            {
-                Directory.CreateDirectory(releaseRoot);
-                return releaseRoot;
-            }
-
-            for (var index = 2; index <= 99; index++)
-            {
-                var candidate = $"{releaseRoot}_{index}";
-                if (!Directory.Exists(candidate))
-                {
-                    Directory.CreateDirectory(candidate);
-                    return candidate;
-                }
-            }
-
-            throw new InvalidOperationException("Nao foi possivel criar uma pasta de release unica.");
-        }
-
-        private static int DeleteExistingReleaseDirectories(string baseDirectory)
-        {
-            if (!Directory.Exists(baseDirectory))
-            {
-                return 0;
-            }
-
-            var releaseDirectories = Directory
-                .EnumerateDirectories(baseDirectory, $"{ReleaseFolderPrefix}*", SearchOption.TopDirectoryOnly)
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            foreach (var releaseDirectory in releaseDirectories)
-            {
-                Directory.Delete(releaseDirectory, recursive: true);
-            }
-
-            return releaseDirectories.Count;
+            return ReleaseLayout.CreateRoot(baseDirectory);
         }
 
         private static string? FindProjectRoot()
@@ -1685,7 +1757,7 @@ namespace EasyBuilderRelease
             return FindProjectRoot() ?? AppContext.BaseDirectory;
         }
 
-        private void WriteManifest(string releaseRoot, IReadOnlyCollection<ReleaseRunResult> results)
+        private void WriteManifest(string releaseRoot, string logsDirectory, IReadOnlyCollection<ReleaseRunResult> results)
         {
             var manifest = Path.Combine(releaseRoot, "manifesto-release.txt");
             var builder = new StringBuilder();
@@ -1703,10 +1775,13 @@ namespace EasyBuilderRelease
                 builder.AppendLine($"  Log: {result.LogFile}");
                 builder.AppendLine($"  Comando: {result.CommandText}");
                 builder.AppendLine($"  ExitCode: {result.ExitCode}");
+                builder.AppendLine($"  Duracao: {result.Duration.TotalSeconds:F1} s");
                 builder.AppendLine($"  Status: {result.Item.Status}");
+                builder.AppendLine($"  Detalhe: {result.ErrorMessage}");
             }
 
             File.WriteAllText(manifest, builder.ToString(), new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(logsDirectory, "manifesto-release.txt"), builder.ToString(), new UTF8Encoding(false));
         }
 
         private void OpenReleaseFolder(string releaseRoot)
@@ -1731,61 +1806,6 @@ namespace EasyBuilderRelease
             {
                 AppendSummary($"Nao foi possivel abrir a pasta do release: {ex.Message}");
             }
-        }
-
-        private async Task CommitReleaseAsync(string releaseRoot)
-        {
-            var gitRoot = await GetGitRootAsync(releaseRoot);
-            if (gitRoot is null)
-            {
-                AppendSummary("Commit nao executado: pasta de release nao esta dentro de um repositorio Git.");
-                return;
-            }
-
-            var message = $"EasyPro Releases {DateTime.Now:dd-MM-yyyy}";
-
-            AppendSummary($"Git add: {ReleaseGitPathspec}");
-            var addResult = await RunGitAsync(gitRoot, ["add", "-A", "-f", "--", ReleaseGitPathspec]);
-            AppendSummary(addResult.Output);
-
-            if (addResult.ExitCode != 0)
-            {
-                AppendSummary($"Commit nao executado: git add falhou (exit code {addResult.ExitCode}).");
-                return;
-            }
-
-            var diffResult = await RunGitAsync(gitRoot, ["diff", "--cached", "--quiet", "--", ReleaseGitPathspec]);
-            if (diffResult.ExitCode == 0)
-            {
-                AppendSummary("Commit nao executado: nao ha arquivos novos/alterados no release.");
-                return;
-            }
-
-            if (diffResult.ExitCode > 1)
-            {
-                AppendSummary($"Commit nao executado: git diff falhou (exit code {diffResult.ExitCode}).");
-                AppendSummary(diffResult.Output);
-                return;
-            }
-
-            AppendSummary($"Git commit: {message}");
-            var commitResult = await RunGitAsync(gitRoot, ["commit", "-m", message, "--", ReleaseGitPathspec]);
-            AppendSummary(commitResult.Output);
-
-            if (commitResult.ExitCode != 0)
-            {
-                AppendSummary($"Commit falhou (exit code {commitResult.ExitCode}).");
-                return;
-            }
-
-            AppendSummary("Commit criado com sucesso.");
-            AppendSummary("Git push: enviando commits para o remoto configurado...");
-
-            var pushResult = await RunGitAsync(gitRoot, ["push"]);
-            AppendSummary(pushResult.Output);
-            AppendSummary(pushResult.ExitCode == 0
-                ? "Push concluido com sucesso."
-                : $"Push falhou (exit code {pushResult.ExitCode}).");
         }
 
         private static async Task<string?> GetGitRootAsync(string startDirectory)

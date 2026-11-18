@@ -1,10 +1,8 @@
-using System.Diagnostics;
-using System.Text;
 using System.Xml.Linq;
 
 namespace EasyBuilderRelease;
 
-internal sealed class ReleaseRunner
+internal sealed partial class ReleaseRunner
 {
     public ReleaseValidationResult ValidateProject(ReleaseKind kind, string projectFile)
     {
@@ -73,146 +71,20 @@ internal sealed class ReleaseRunner
         return ReleaseValidationResult.Success();
     }
 
-    public async Task<ReleaseRunResult> RunAsync(
-        ReleaseItem item,
-        string logsDirectory,
-        Action<string> writeItemLog,
-        Action<string> writeSummaryLog,
-        CancellationToken cancellationToken = default)
-    {
-        Directory.CreateDirectory(item.OutputDirectory);
-        Directory.CreateDirectory(logsDirectory);
-
-        var logFile = Path.Combine(logsDirectory, item.Kind.LogFileName());
-        var commandText = item.CommandText;
-
-        await using var writer = new StreamWriter(logFile, false, new UTF8Encoding(false));
-        var writerLock = new object();
-
-        void WriteLine(string text)
-        {
-            var line = $"[{DateTime.Now:HH:mm:ss}] {text}";
-
-            lock (writerLock)
-            {
-                writer.WriteLine(line);
-                writer.Flush();
-            }
-
-            writeItemLog(line);
-        }
-
-        WriteLine(commandText);
-        writeSummaryLog($"{item.Kind.DisplayName()}: iniciado.");
-
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = "dotnet",
-            WorkingDirectory = Path.GetDirectoryName(item.ProjectFile) ?? Environment.CurrentDirectory,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-
-        foreach (var argument in item.Kind.BuildDotnetArguments(item.ProjectFile, item.OutputDirectory))
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        try
-        {
-            using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
-            process.OutputDataReceived += (_, args) =>
-            {
-                if (args.Data is not null)
-                {
-                    WriteLine(args.Data);
-                }
-            };
-            process.ErrorDataReceived += (_, args) =>
-            {
-                if (args.Data is not null)
-                {
-                    WriteLine($"ERR: {args.Data}");
-                }
-            };
-
-            if (!process.Start())
-            {
-                throw new InvalidOperationException("Nao foi possivel iniciar o processo dotnet.");
-            }
-
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            await process.WaitForExitAsync(cancellationToken);
-            process.WaitForExit();
-
-            item.ExitCode = process.ExitCode;
-
-            if (process.ExitCode == 0 && item.Kind == ReleaseKind.MauiAndroid)
-            {
-                NormalizeAndroidOutput(item.OutputDirectory, writeItemLog, writeSummaryLog);
-            }
-
-            if (process.ExitCode == 0 && item.Kind == ReleaseKind.PrintServer)
-            {
-                CopyPrinterServiceScript(item.ProjectFile, item.OutputDirectory, writeItemLog);
-            }
-
-            var succeeded = process.ExitCode == 0;
-            writeSummaryLog($"{item.Kind.DisplayName()}: {(succeeded ? "concluido" : "falhou")} (exit code {process.ExitCode}).");
-
-            return new ReleaseRunResult
-            {
-                Item = item,
-                LogFile = logFile,
-                CommandText = commandText,
-                ExitCode = process.ExitCode,
-                Succeeded = succeeded
-            };
-        }
-        catch (Exception ex)
-        {
-            item.ExitCode = -1;
-            WriteLine($"ERR: {ex.Message}");
-            writeSummaryLog($"{item.Kind.DisplayName()}: falhou ao iniciar/executar.");
-
-            return new ReleaseRunResult
-            {
-                Item = item,
-                LogFile = logFile,
-                CommandText = commandText,
-                ExitCode = -1,
-                Succeeded = false
-            };
-        }
-    }
-
-    private static void NormalizeAndroidOutput(
+    private static void ReportAndroidOutput(
         string outputDirectory,
-        Action<string> writeItemLog,
         Action<string> writeSummaryLog)
     {
-        var allFiles = Directory
-            .EnumerateFiles(outputDirectory, "*", SearchOption.AllDirectories)
+        var apks = Directory
+            .EnumerateFiles(outputDirectory, "*.apk", SearchOption.AllDirectories)
             .Select(path => new FileInfo(path))
             .ToList();
 
-        var signedApks = allFiles
-            .Where(file => file.Extension.Equals(".apk", StringComparison.OrdinalIgnoreCase)
-                && file.Name.Contains("-Signed", StringComparison.OrdinalIgnoreCase))
+        var signedApks = apks
+            .Where(file => file.Name.Contains("-Signed", StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        var keep = signedApks.Count > 0
-            ? signedApks
-            : allFiles
-                .Where(file => file.Extension.Equals(".apk", StringComparison.OrdinalIgnoreCase))
-                .OrderByDescending(file => file.LastWriteTimeUtc)
-                .Take(1)
-                .ToList();
-
-        if (keep.Count == 0)
+        if (apks.Count == 0)
         {
             writeSummaryLog("MAUI Android: nenhum APK encontrado na saida.");
             return;
@@ -220,30 +92,11 @@ internal sealed class ReleaseRunner
 
         if (signedApks.Count == 0)
         {
-            writeSummaryLog($"MAUI Android: APK assinado nao encontrado; mantendo {keep[0].Name}.");
+            writeSummaryLog("MAUI Android: APK assinado nao encontrado. Arquivos de saida preservados.");
         }
-
-        var keepSet = keep.Select(file => file.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in allFiles.Where(file => !keepSet.Contains(file.FullName)))
+        else
         {
-            try
-            {
-                file.Delete();
-            }
-            catch (Exception ex)
-            {
-                writeItemLog($"[{DateTime.Now:HH:mm:ss}] Aviso: nao foi possivel remover {file.Name}: {ex.Message}");
-            }
-        }
-
-        foreach (var directory in Directory
-            .EnumerateDirectories(outputDirectory, "*", SearchOption.AllDirectories)
-            .OrderByDescending(path => path.Length))
-        {
-            if (!Directory.EnumerateFileSystemEntries(directory).Any())
-            {
-                Directory.Delete(directory);
-            }
+            writeSummaryLog($"MAUI Android: {signedApks.Count} APK(s) assinado(s) na pasta de saida. Arquivos preservados.");
         }
     }
 

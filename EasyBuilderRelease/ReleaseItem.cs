@@ -6,7 +6,7 @@ internal sealed class ReleaseItem
     {
         Kind = kind;
         ProjectFile = projectFile;
-        OutputDirectory = kind.OutputFolderName();
+        OutputDirectory = ReleaseLayout.GetRelativeOutputDirectory(kind, projectFile);
         Status = "Pronto";
     }
 
@@ -21,6 +21,30 @@ internal sealed class ReleaseItem
     public string CommandText => Kind.ToCommandText(ProjectFile, OutputDirectory);
 
     public int? ExitCode { get; set; }
+
+    public DateTimeOffset? StartedAt { get; set; }
+
+    public DateTimeOffset? FinishedAt { get; set; }
+
+    public DateTimeOffset? LastOutputAt { get; set; }
+
+    public DateTimeOffset? LastHeartbeatAt { get; set; }
+
+    public int? ProcessId { get; set; }
+
+    public bool NoOutputWarning { get; set; }
+
+    public string? Message { get; set; }
+
+    public void PrepareForRun()
+    {
+        Status = "Aguardando";
+        ExitCode = null;
+        StartedAt = FinishedAt = LastOutputAt = LastHeartbeatAt = null;
+        ProcessId = null;
+        NoOutputWarning = false;
+        Message = null;
+    }
 }
 
 internal sealed class ReleaseRunResult
@@ -34,6 +58,16 @@ internal sealed class ReleaseRunResult
     public required int ExitCode { get; init; }
 
     public required bool Succeeded { get; init; }
+
+    public TimeSpan Duration { get; init; }
+
+    public bool TimedOut { get; init; }
+
+    public bool Cancelled { get; init; }
+
+    public string? ErrorMessage { get; init; }
+
+    public bool ProcessCleanupFailed { get; init; }
 }
 
 internal sealed class ReleaseValidationResult

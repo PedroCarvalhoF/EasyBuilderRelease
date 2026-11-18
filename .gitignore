@@ -10,6 +10,7 @@
 *.userosscache
 *.sln.docstates
 ultimo-release.json
+COMERCIO_FACIL_RELEASE/
 
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs

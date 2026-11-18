@@ -25,17 +25,6 @@ internal static class ReleaseKindExtensions
         _ => kind.ToString()
     };
 
-    public static string OutputFolderName(this ReleaseKind kind) => kind switch
-    {
-        ReleaseKind.MauiAndroid => "01_MauiAndroid",
-        ReleaseKind.MauiWindows => "02_MauiWindows",
-        ReleaseKind.Api => "03_API",
-        ReleaseKind.PrintServer => "04_ServidorImpressao",
-        ReleaseKind.BlazorWeb => "05_BlazorWebApp",
-        ReleaseKind.WindowsForms => "06_WindowsForms",
-        _ => kind.ToString()
-    };
-
     public static string LogFileName(this ReleaseKind kind) => kind switch
     {
         ReleaseKind.MauiAndroid => "maui-android.log",
