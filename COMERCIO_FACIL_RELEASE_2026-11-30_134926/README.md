@@ -7,7 +7,7 @@ Os oito alvos foram publicados em configuração Release com a skill easymanager
 | EasyLoginBase | EasyLoginBase.zip | 240509576 |
 | EasyLoginBase.WebAppBlazor | EasyLoginBase.WebAppBlazor.zip | 10494251 |
 | EasyLoginBase.WebAppBlazor2 | EasyLoginBase.WebAppBlazor2.zip | 9385850 |
-| EasyManagerApp-Android | EasyManagerApp-Android.apk | 160623081 |
+| EasyManagerApp-Android | com.companyname.easymanagerapp-Signed.apk | 160623081 |
 | EasyManagerApp-Windows | EasyManagerApp-Windows.zip | 148336507 |
 | EasyManagerApp.WindowsForms.Net | EasyManagerApp.WindowsForms.Net.zip | 122947544 |
 | EasyManagerServidorImpressoras | EasyManagerServidorImpressoras.zip | 70541836 |
