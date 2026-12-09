@@ -1,52 +1,55 @@
 # EasyBuilderRelease
 
-As publicações usam a pasta fixa `COMERCIO_FACIL_RELEASE`, ao lado da solução. Cada projeto recebe uma subpasta com o nome do `.csproj`. O mesmo projeto MAUI usa `Android` e `Windows` para separar os artefatos das duas plataformas.
+A aba **Releases** abre com a lista fixa à esquerda. **Gerar releases** publica cada item da lista na ordem exibida:
+
+1. `EasyLoginBase`
+2. `EasyLoginBase.WebAppBlazor2`
+3. `EasyManager.BeeonManagerBlazor`
+4. `EasyManagerServidorImpressoras`
+
+Use **Remover selecionado**, a tecla **Delete** ou o menu de contexto para retirar um item. A seleção da fila é salva entre sessões. **Restaurar lista** recoloca os quatro itens na ordem original.
+
+As publicações usam a pasta fixa `COMERCIO_FACIL_RELEASE` ao lado da solução do EasyBuilderRelease. A entrada do servidor de impressão é `EasyManagerServidorImpressoras.slnx`. A solução identifica o projeto principal de mesmo nome, publicado como autocontido para `win-x64`.
 
 ```text
 COMERCIO_FACIL_RELEASE/
-  EasyManagerApp/
-    Android/
-    Windows/
   EasyLoginBase/
-  EasyLoginBase.WebAppBlazor/
+  EasyLoginBase.WebAppBlazor2/
+  EasyManager.BeeonManagerBlazor/
   EasyManagerServidorImpressoras/
-  EasyModuloPontoVendaDesktop/
   logs/<execucao>/
-    <tipo>.log
+    api.log
+    blazor-webapp.log
+    beeon-manager-blazor.log
+    servidor-impressao.log
     status-release.json
     manifesto-release.txt
   status-release.json
   manifesto-release.txt
 ```
 
-Os nomes acompanham o projeto selecionado; os nomes acima representam os projetos locais atuais. As pastas de saída são reutilizadas. O aplicativo não exclui pastas antigas, arquivos auxiliares ou saídas Android. O `dotnet publish` atualiza os arquivos gerados com o mesmo nome; arquivos antigos que deixarem de fazer parte da publicação podem permanecer na saída.
+As pastas de saída são reutilizadas. Arquivos e releases anteriores permanecem no local. O `dotnet publish` atualiza os arquivos gerados que têm o mesmo nome.
 
-Cada execução mantém logs e manifesto próprios. O manifesto na raiz descreve a execução mais recente, incluindo falhas e bloqueios. As saídas dos projetos que não participam da execução permanecem no local.
+O log da tela agrupa as mensagens de toda a fila em uma única caixa de texto, com até 120 mil caracteres recentes. Cada publicação grava o log completo em arquivo. A pasta de cada execução recebe também seu manifesto e seu status. O manifesto e o status da raiz representam a última execução.
 
-O fluxo de release não executa `git add`, `git commit` ou `git push`. A aba Git continua disponível e carrega o histórico quando aberta. A dependência existente de publicar a API antes do Blazor foi mantida.
+O limite de duração é configurável de 1 a 1440 minutos por publicação, com padrão de 60. A tela mostra o andamento, o PID ativo e o horário da última saída. O arquivo `status-release.json` é atualizado aproximadamente a cada 5 segundos e ao terminar. Uma execução anterior sem encerramento registrado é sinalizada na tela.
 
-Para deixar uma release executando, ajuste os limites antes de iniciar: MAUI tem padrão de **180 minutos por projeto** e os demais, **60 minutos por projeto**, configuráveis de 1 a 1440 minutos. Os limites escolhidos são salvos com os projetos. Esses limites são de duração total do publish, incluindo etapas que continuam emitindo mensagens; aumente o valor se o projeto normalmente exigir mais tempo.
+Com a API na fila, uma falha nela bloqueia os dois Blazor e a fila segue para o servidor de impressão. Se a API tiver sido removida da lista, os Blazor selecionados são publicados normalmente. **Cancelar** encerra a publicação ativa e impede o início dos itens pendentes. Se o processo permanecer ativo após uma tentativa de encerramento, a fila é interrompida e o PID fica registrado para conferência.
 
-A tela mostra quantos projetos terminaram, tempo decorrido, projetos ativos, PID e horário da última saída. A cada 5 segundos o log registra uma verificação. Após 5 minutos sem saída do build, aparece um aviso; esse silêncio não encerra a publicação nem prova travamento. As mensagens do acompanhamento não atualizam o horário da última saída do build.
+A aba **Git** continua disponível para consultar o histórico. A publicação de releases e as operações Git são acionadas separadamente.
 
-O arquivo `COMERCIO_FACIL_RELEASE/status-release.json` é atualizado aproximadamente a cada 5 segundos e ao terminar. Ele contém o estado da execução, horários, códigos de saída, limites e diretório dos logs. Uma cópia permanece na pasta de cada execução. Ao voltar, confira o estado final ou se `UpdatedAt` continua recente. Um horário parado indica que o acompanhamento deixou de atualizar; a existência do arquivo, sozinha, não comprova progresso do build. Ao reabrir o aplicativo, uma execução sem encerramento registrado é sinalizada para conferência.
-
-Erros do publish e timeouts são registrados, e os próximos projetos independentes seguem na fila. Se a API falhar ou atingir o limite, o Blazor é bloqueado. No timeout, o aplicativo tenta encerrar o publish e sua árvore de processos. Se o encerramento falhar, interrompe a fila e registra o PID para conferência. O botão **Cancelar release** encerra as publicações ativas e impede iniciar as pendentes. Fechar a janela durante a execução orienta a cancelar primeiro, sem abrir uma confirmação que deixe a release esperando.
-
-O computador precisa permanecer ligado e sem suspensão. O acompanhamento não retoma automaticamente uma execução interrompida pelo encerramento do aplicativo, reinício ou desligamento do Windows. Uma janela aberta antes da recompilação continua usando a versão anterior até ser reiniciada.
-
-Compilar o aplicativo:
+Compilar o aplicativo
 
 ```powershell
 dotnet build EasyBuilderRelease.slnx -c Release
 ```
 
-Executar as verificações de regressão:
+Executar as verificações de regressão
 
 ```powershell
 dotnet run --project EasyBuilderRelease.Checks/EasyBuilderRelease.Checks.csproj -c Release
 ```
 
-As verificações usam um publicador simulado, sem publicar os projetos de produção nem acessar Git. Exercitam preservação de arquivos e pastas, repetição de publicação, saída por plataforma, logs completos, limite do log na tela, código de falha, cópia do script de impressão, MAUI silencioso e demorado, timeout com processo filho, cancelamento, persistência do acompanhamento, continuidade da fila e bloqueio do Blazor. As evidências e uma imagem da tela ficam em `EasyBuilderRelease.Checks/artifacts`, sem limpeza automática.
+As verificações usam um publicador simulado e cobrem a ordem, remoção e restauração dos itens, reaproveitamento de pastas, logs, resolução da solução de impressão, timeout, cancelamento e continuidade da fila. As evidências e a imagem da tela são gravadas em `EasyBuilderRelease.Checks/artifacts`.
 
-A análise de desempenho está em [DESEMPENHO.md](DESEMPENHO.md).
+[Análise de desempenho](DESEMPENHO.md)

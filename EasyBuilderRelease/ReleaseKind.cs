@@ -9,7 +9,8 @@ internal enum ReleaseKind
     Api,
     PrintServer,
     BlazorWeb,
-    WindowsForms
+    WindowsForms,
+    BeeonManagerBlazor
 }
 
 internal static class ReleaseKindExtensions
@@ -22,6 +23,7 @@ internal static class ReleaseKindExtensions
         ReleaseKind.PrintServer => "Servidor Impressao",
         ReleaseKind.BlazorWeb => "Blazor WebApp",
         ReleaseKind.WindowsForms => "Windows Forms",
+        ReleaseKind.BeeonManagerBlazor => "BeeOn Manager Blazor",
         _ => kind.ToString()
     };
 
@@ -33,6 +35,7 @@ internal static class ReleaseKindExtensions
         ReleaseKind.PrintServer => "servidor-impressao.log",
         ReleaseKind.BlazorWeb => "blazor-webapp.log",
         ReleaseKind.WindowsForms => "windows-forms.log",
+        ReleaseKind.BeeonManagerBlazor => "beeon-manager-blazor.log",
         _ => $"{kind}.log"
     };
 
@@ -42,7 +45,7 @@ internal static class ReleaseKindExtensions
         ReleaseKind.MauiWindows => "net9.0-windows10.0.19041.0",
         ReleaseKind.Api => "net9.0",
         ReleaseKind.PrintServer => "net9.0-windows",
-        ReleaseKind.BlazorWeb => "net9.0",
+        ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor => "net9.0",
         ReleaseKind.WindowsForms => "net9.0-windows",
         _ => ""
     };
@@ -94,10 +97,10 @@ internal static class ReleaseKindExtensions
         return args;
     }
 
-    public static string ToCommandText(this ReleaseKind kind, string projectFile, string outputDirectory)
+    public static string ToCommandText(this IReadOnlyList<string> arguments)
     {
         var builder = new StringBuilder("dotnet");
-        foreach (var argument in kind.BuildDotnetArguments(projectFile, outputDirectory))
+        foreach (var argument in arguments)
         {
             builder.Append(' ');
             builder.Append(Quote(argument));

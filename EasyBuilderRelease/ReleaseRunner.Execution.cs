@@ -21,6 +21,7 @@ internal sealed partial class ReleaseRunner
         var cancelled = false;
         var cleanupFailed = false;
         string? error = null;
+        var commandText = "";
         item.Status = "Executando";
         item.StartedAt = DateTimeOffset.Now;
         item.LastHeartbeatAt = item.StartedAt;
@@ -49,22 +50,31 @@ internal sealed partial class ReleaseRunner
                         writer.Flush();
                         flushStopwatch.Restart();
                     }
+                    writeItemLog(line);
                 }
-                writeItemLog(line);
             }
 
-            WriteLine(item.CommandText, true);
-            writeSummaryLog($"{item.Kind.DisplayName()}: iniciado; limite {options.TimeoutFor(item.Kind).TotalMinutes:F0} min.");
+            var projectFile = ResolvePublishProject(item);
+            var validation = ValidateProject(item.Kind, projectFile);
+            if (!validation.IsValid)
+            {
+                throw new InvalidDataException(validation.Message);
+            }
+
+            var arguments = item.Kind.BuildDotnetArguments(projectFile, item.OutputDirectory);
+            commandText = arguments.ToCommandText();
+            WriteLine(commandText, true);
+            writeSummaryLog($"{item.Name}: iniciado; limite {options.TimeoutFor(item.Kind).TotalMinutes:F0} min.");
             var startInfo = new ProcessStartInfo
             {
                 FileName = "dotnet",
-                WorkingDirectory = Path.GetDirectoryName(item.ProjectFile) ?? Environment.CurrentDirectory,
+                WorkingDirectory = Path.GetDirectoryName(projectFile) ?? Environment.CurrentDirectory,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
-            foreach (var argument in item.Kind.BuildDotnetArguments(item.ProjectFile, item.OutputDirectory))
+            foreach (var argument in arguments)
             {
                 startInfo.ArgumentList.Add(argument);
             }
@@ -159,7 +169,7 @@ internal sealed partial class ReleaseRunner
             }
             if (exitCode == 0 && item.Kind == ReleaseKind.PrintServer)
             {
-                CopyPrinterServiceScript(item.ProjectFile, item.OutputDirectory, writeItemLog);
+                CopyPrinterServiceScript(projectFile, item.OutputDirectory, text => WriteLine(text));
             }
             if (exitCode != 0)
             {
@@ -192,12 +202,12 @@ internal sealed partial class ReleaseRunner
         item.FinishedAt = item.LastHeartbeatAt = DateTimeOffset.Now;
         item.Message = error;
         item.Status = timedOut ? "Tempo esgotado" : cancelled ? "Cancelado" : exitCode == 0 ? "Concluido" : "Falhou";
-        writeSummaryLog($"{item.Kind.DisplayName()}: {item.Status} ({stopwatch.Elapsed.TotalSeconds:F1} s). {error}");
+        writeSummaryLog($"{item.Name}: {item.Status} ({stopwatch.Elapsed.TotalSeconds:F1} s). {error}");
         return new ReleaseRunResult
         {
             Item = item,
             LogFile = logFile,
-            CommandText = item.CommandText,
+            CommandText = commandText,
             ExitCode = exitCode,
             Succeeded = exitCode == 0,
             Duration = stopwatch.Elapsed,

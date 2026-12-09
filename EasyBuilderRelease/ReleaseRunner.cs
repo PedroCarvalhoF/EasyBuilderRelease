@@ -4,7 +4,28 @@ namespace EasyBuilderRelease;
 
 internal sealed partial class ReleaseRunner
 {
-    public ReleaseValidationResult ValidateProject(ReleaseKind kind, string projectFile)
+    private static string ResolvePublishProject(ReleaseItem item)
+    {
+        if (item.Kind != ReleaseKind.PrintServer || !Path.GetExtension(item.ProjectFile).Equals(".slnx", StringComparison.OrdinalIgnoreCase))
+        {
+            return item.ProjectFile;
+        }
+
+        var solutionFile = Path.GetFullPath(item.ProjectFile);
+        var solution = XDocument.Load(solutionFile);
+        var expectedProject = item.Name + ".csproj";
+        var project = solution.Descendants("Project")
+            .Select(element => (string?)element.Attribute("Path"))
+            .SingleOrDefault(path => string.Equals(Path.GetFileName(path), expectedProject, StringComparison.OrdinalIgnoreCase));
+        if (project is null)
+        {
+            throw new InvalidDataException($"O projeto {expectedProject} não foi encontrado na solução {solutionFile}.");
+        }
+
+        return Path.GetFullPath(project, Path.GetDirectoryName(solutionFile)!);
+    }
+
+    private static ReleaseValidationResult ValidateProject(ReleaseKind kind, string projectFile)
     {
         if (string.IsNullOrWhiteSpace(projectFile))
         {
@@ -51,7 +72,7 @@ internal sealed partial class ReleaseRunner
             return ReleaseValidationResult.Fail($"{kind.DisplayName()} exige <UseMaui>true</UseMaui>.");
         }
 
-        if ((kind is ReleaseKind.Api or ReleaseKind.PrintServer or ReleaseKind.BlazorWeb)
+        if ((kind is ReleaseKind.Api or ReleaseKind.PrintServer or ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor)
             && !sdk.Contains("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase))
         {
             return ReleaseValidationResult.Fail($"{kind.DisplayName()} exige Project Sdk=\"Microsoft.NET.Sdk.Web\".");
@@ -119,6 +140,6 @@ internal sealed partial class ReleaseRunner
 
         var destination = Path.Combine(outputDirectory, Path.GetFileName(serviceScript));
         File.Copy(serviceScript, destination, overwrite: true);
-        writeItemLog($"[{DateTime.Now:HH:mm:ss}] Copiado {Path.GetFileName(serviceScript)} para a pasta de release.");
+        writeItemLog($"Copiado {Path.GetFileName(serviceScript)} para a pasta de release.");
     }
 }

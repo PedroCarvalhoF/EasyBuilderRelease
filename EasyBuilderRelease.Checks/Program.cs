@@ -49,10 +49,10 @@ internal static class Program
         {
             CheckLayout(artifacts);
             CheckSettings(artifacts);
+            CheckFixedReleaseList(artifacts);
             CheckLogDisplay();
             Task.Run(() => CheckRunnerAsync(artifacts)).GetAwaiter().GetResult();
-            CheckQueue(artifacts, parallel: false);
-            CheckQueue(artifacts, parallel: true);
+            CheckQueue(artifacts);
             SaveLayoutPreview(artifacts);
             Console.WriteLine($"PASS: preservacao, logs, timeout, processo filho, cancelamento, MAUI lento, acompanhamento e continuidade da fila. Evidencias: {artifacts}");
             return 0;
@@ -92,14 +92,14 @@ internal static class Program
     private static void CheckLogDisplay()
     {
         using var form = new Form1();
-        using var box = new TextBox { Multiline = true };
+        var box = (TextBox)typeof(Form1).GetField("releaseLog", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
         var append = typeof(Form1).GetMethod("AppendLog", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var flush = typeof(Form1).GetMethod("FlushPendingLogs", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        Parallel.For(0, 3000, index => append.Invoke(form, [box, $"linha-{index:D4}-" + new string('x', 100)]));
+        Parallel.For(0, 3000, index => append.Invoke(form, [$"linha-{index:D4}-" + new string('x', 100)]));
         Assert(box.TextLength == 0, "Atualizar tela em lotes");
         flush.Invoke(form, null);
-        Assert(box.TextLength <= 120_000 && box.TextLength > 0, "Limitar memoria do log visivel");
-        append.Invoke(form, [box, "ultima-linha"]);
+        Assert(box.TextLength <= 120_000 && box.TextLength > 100_000, "Limitar memoria do log visivel");
+        append.Invoke(form, ["ultima-linha"]);
         flush.Invoke(form, null);
         Assert(box.Text.EndsWith("ultima-linha" + Environment.NewLine), "Preservar linhas mais recentes");
     }
@@ -107,10 +107,35 @@ internal static class Program
     private static void CheckSettings(string artifacts)
     {
         var store = new LastReleaseStore(Path.Combine(artifacts, "settings"));
-        store.Save(new LastReleaseSettings { MauiTimeoutMinutes = 360, OtherTimeoutMinutes = 90 });
-        Assert(store.Load().MauiTimeoutMinutes == 360 && store.Load().OtherTimeoutMinutes == 90, "Persistir limites escolhidos");
-        File.WriteAllText(store.SettingsFile, "{\"Projects\":[]}");
-        Assert(store.Load().MauiTimeoutMinutes == 180 && store.Load().OtherTimeoutMinutes == 60, "Configuracao anterior recebe limites padrao");
+        store.Save(new LastReleaseSettings { OtherTimeoutMinutes = 90, RemovedReleaseKinds = ["BeeonManagerBlazor"] });
+        Assert(store.Load().OtherTimeoutMinutes == 90 && store.Load().RemovedReleaseKinds.SequenceEqual(["BeeonManagerBlazor"]), "Persistir limite e itens removidos");
+        File.WriteAllText(store.SettingsFile, """{"Projects":[{"Kind":"MauiAndroid","ProjectFile":"App.csproj"}]}""");
+        Assert(store.Load().OtherTimeoutMinutes == 60 && store.Load().RemovedReleaseKinds.Count == 0, "Configuracao anterior recebe lista e limite padrao");
+    }
+
+    private static void CheckFixedReleaseList(string artifacts)
+    {
+        using var form = new Form1();
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(Form1);
+        var store = new LastReleaseStore(Path.Combine(artifacts, "queue-settings"));
+        type.GetField("_lastReleaseStore", flags)!.SetValue(form, store);
+        var load = type.GetMethod("LoadReleaseList", flags)!;
+        var rows = (ListView)type.GetField("releaseList", flags)!.GetValue(form)!;
+        _ = rows.Handle;
+        var expected = new[] { "EasyLoginBase", "EasyLoginBase.WebAppBlazor2", "EasyManager.BeeonManagerBlazor", "EasyManagerServidorImpressoras" };
+        string[] VisibleNames() => rows.Items.Cast<ListViewItem>().Select(row => row.Text).ToArray();
+
+        load.Invoke(form, [null]);
+        Assert(VisibleNames().SequenceEqual(expected), "Fila fixa na ordem solicitada");
+        Assert(((ReleaseItem)rows.Items[3].Tag!).ProjectFile.EndsWith("EasyManagerServidorImpressoras.slnx"), "Fila usa a solucao do servidor");
+        rows.Items[2].Selected = true;
+        type.GetMethod("RemoveSelectedItem", flags)!.Invoke(form, null);
+        Assert(VisibleNames().SequenceEqual(expected.Where((_, index) => index != 2)), "Remover somente o item selecionado");
+        load.Invoke(form, [store.Load().RemovedReleaseKinds]);
+        Assert(rows.Items.Count == 3, "Reabrir sem o item removido");
+        type.GetMethod("RestoreReleaseList", flags)!.Invoke(form, null);
+        Assert(VisibleNames().SequenceEqual(expected) && store.Load().RemovedReleaseKinds.Count == 0, "Restaurar a fila completa na ordem original");
     }
 
     private static async Task CheckRunnerAsync(string artifacts)
@@ -127,7 +152,7 @@ internal static class Program
         try
         {
             var root = ReleaseLayout.CreateRoot(artifacts);
-            var item = new ReleaseItem(ReleaseKind.MauiAndroid, Path.Combine(artifacts, "App.csproj"))
+            var item = new ReleaseItem(ReleaseKind.MauiAndroid, WriteProject(artifacts, "App", ReleaseKind.MauiAndroid))
             {
                 OutputDirectory = Path.Combine(root, "App", "Android")
             };
@@ -146,16 +171,21 @@ internal static class Program
             Assert(File.Exists(Path.Combine(item.OutputDirectory, "app.apk")), "Preservar APK auxiliar");
             var second = await runner.RunAsync(item, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue);
             Assert(second.Succeeded && first.LogFile != second.LogFile && File.ReadAllText(first.LogFile) == firstLog, "Repetir sem sobrescrever logs anteriores");
-            item.ProjectFile = Path.Combine(artifacts, "Failure.csproj");
+            item.ProjectFile = WriteProject(artifacts, "Failure", ReleaseKind.MauiAndroid);
             var failed = await runner.RunAsync(item, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue);
             Assert(!failed.Succeeded && failed.ExitCode == 3 && File.ReadAllText(preserved) == "preservado", "Falha preserva saidas");
-            var service = new ReleaseItem(ReleaseKind.PrintServer, Path.Combine(artifacts, "Printer.csproj"))
+            var solution = Path.Combine(artifacts, "Printer.slnx");
+            var printerDirectory = Path.Combine(artifacts, "Print Server");
+            var project = WriteProject(printerDirectory, "Printer", ReleaseKind.PrintServer);
+            File.WriteAllText(solution, """<Solution><Project Path="Print Server/Printer.csproj" /><Project Path="Utility/Utility.csproj" /></Solution>""");
+            var service = new ReleaseItem(ReleaseKind.PrintServer, solution)
             {
                 OutputDirectory = Path.Combine(root, "Printer")
             };
-            File.WriteAllText(Path.Combine(artifacts, "servico-impressao.bat"), "echo servico");
+            File.WriteAllText(Path.Combine(printerDirectory, "servico-impressao.bat"), "echo servico");
             var printed = await runner.RunAsync(service, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue);
-            Assert(printed.Succeeded && File.ReadAllText(Path.Combine(service.OutputDirectory, "servico-impressao.bat")) == "echo servico", "Copiar script de impressao");
+            Assert(printed.Succeeded && printed.CommandText.Contains($"\"{project}\"") && printed.CommandText.Contains("--runtime win-x64 --self-contained true"), "Publicar o projeto principal da solucao de impressao para win-x64");
+            Assert(File.ReadAllText(Path.Combine(service.OutputDirectory, "servico-impressao.bat")) == "echo servico", "Copiar script de impressao");
             await CheckMonitoringAsync(artifacts, runner, lines);
         }
         finally
@@ -175,18 +205,19 @@ internal static class Program
             NoOutputWarningAfter = TimeSpan.FromMilliseconds(200)
         };
         Assert(new ReleaseRunOptions().TimeoutFor(ReleaseKind.MauiAndroid) == TimeSpan.FromHours(3), "Limite MAUI separado");
-        var slow = new ReleaseItem(ReleaseKind.MauiAndroid, Path.Combine(artifacts, "Slow.csproj")) { OutputDirectory = Path.Combine(root, "Slow", "Android") };
+        var slow = new ReleaseItem(ReleaseKind.MauiAndroid, WriteProject(artifacts, "Slow", ReleaseKind.MauiAndroid)) { OutputDirectory = Path.Combine(root, "Slow", "Android") };
         var slowResult = await runner.RunAsync(slow, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue, options: options);
         Assert(slowResult.Succeeded && slowResult.Duration > options.OtherTimeout, "MAUI lento pode superar o limite dos demais");
         var slowLog = File.ReadAllText(slowResult.LogFile);
         Assert(slowLog.Contains("ACOMPANHAMENTO") && slowLog.Contains("nao confirma travamento"), "Silencio gera aviso, sem falso timeout");
 
-        var hang = new ReleaseItem(ReleaseKind.Api, Path.Combine(artifacts, "Hang.csproj")) { OutputDirectory = Path.Combine(root, "Hang") };
+        var hang = new ReleaseItem(ReleaseKind.Api, WriteProject(artifacts, "Hang", ReleaseKind.Api)) { OutputDirectory = Path.Combine(root, "Hang") };
         var logs = ReleaseLayout.CreateRunLogsDirectory(root);
-        var hangOptions = new ReleaseRunOptions { OtherTimeout = TimeSpan.FromSeconds(3), HeartbeatInterval = TimeSpan.FromMilliseconds(100), NoOutputWarningAfter = TimeSpan.FromMilliseconds(200) };
-        var monitor = new ReleaseRunMonitor(root, logs, [hang], hangOptions, false);
+        var hangOptions = new ReleaseRunOptions { OtherTimeout = TimeSpan.FromSeconds(10), HeartbeatInterval = TimeSpan.FromMilliseconds(100), NoOutputWarningAfter = TimeSpan.FromMilliseconds(200) };
+        var monitor = new ReleaseRunMonitor(root, logs, [hang], hangOptions);
         var hangTask = runner.RunAsync(hang, logs, lines.Enqueue, lines.Enqueue, options: hangOptions);
-        await Task.Delay(900);
+        var hangChildId = await WaitForChildPidAsync(hang.OutputDirectory);
+        await Task.Delay(200);
         monitor.Save();
         var firstState = ReleaseRunMonitor.LoadLatest(root)!;
         Assert(firstState.Status == "Executando" && firstState.Items[0].ProcessId > 0 && firstState.Items[0].LastHeartbeatAt is not null, "Persistir acompanhamento durante a execucao");
@@ -197,26 +228,44 @@ internal static class Program
         var timedOut = await hangTask.WaitAsync(TimeSpan.FromSeconds(15));
         Assert(timedOut.TimedOut && !timedOut.Succeeded && hang.Status == "Tempo esgotado", "Timeout com resultado distinto");
         await AssertProcessStoppedAsync(hang.ProcessId!.Value);
-        var childFile = Path.Combine(hang.OutputDirectory, "child.pid");
-        Assert(File.Exists(childFile), "Publicador simulado iniciou processo filho");
-        await AssertProcessStoppedAsync(int.Parse(File.ReadAllText(childFile)));
+        await AssertProcessStoppedAsync(hangChildId);
         monitor.Finish("Concluido com falhas");
         monitor.Save();
         var final = ReleaseRunMonitor.LoadLatest(root)!;
         Assert(final.FinishedAt is not null && final.Items[0].ExitCode == -2, "Resultado final persistido");
 
         var cancelledItem = new ReleaseItem(ReleaseKind.Api, Path.Combine(artifacts, "Hang.csproj")) { OutputDirectory = Path.Combine(root, "Cancelled") };
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        var cancelled = await runner.RunAsync(cancelledItem, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue, cancellation.Token);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var cancelledTask = runner.RunAsync(cancelledItem, ReleaseLayout.CreateRunLogsDirectory(root), lines.Enqueue, lines.Enqueue, cancellation.Token);
+        var cancelledChildId = await WaitForChildPidAsync(cancelledItem.OutputDirectory);
+        cancellation.Cancel();
+        var cancelled = await cancelledTask;
         Assert(cancelled.Cancelled && !cancelled.TimedOut && cancelled.ExitCode == -3, "Cancelamento distinto de timeout");
         await AssertProcessStoppedAsync(cancelledItem.ProcessId!.Value);
-        await AssertProcessStoppedAsync(int.Parse(File.ReadAllText(Path.Combine(cancelledItem.OutputDirectory, "child.pid"))));
+        await AssertProcessStoppedAsync(cancelledChildId);
 
         var badLogs = Path.Combine(artifacts, "arquivo-no-lugar-de-pasta");
         File.WriteAllText(badLogs, "preservar");
         var logFailure = await runner.RunAsync(slow, badLogs, lines.Enqueue, lines.Enqueue);
         Assert(!logFailure.Succeeded && logFailure.ErrorMessage!.Contains("log"), "Falha de arquivo tratada sem escapar do runner");
         Assert(File.ReadAllText(Path.Combine(logs, ReleaseRunMonitor.FileName)) == System.Text.Json.JsonSerializer.Serialize(final, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), "Historico da execucao preservado");
+    }
+
+    private static async Task<int> WaitForChildPidAsync(string outputDirectory)
+    {
+        var path = Path.Combine(outputDirectory, "child.pid");
+        var elapsed = Stopwatch.StartNew();
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(9))
+        {
+            if (File.Exists(path) && int.TryParse(File.ReadAllText(path), out var processId))
+            {
+                return processId;
+            }
+
+            await Task.Delay(100);
+        }
+
+        throw new InvalidOperationException("O publicador simulado não iniciou o processo filho a tempo.");
     }
 
     private static async Task AssertProcessStoppedAsync(int processId)
@@ -237,29 +286,35 @@ internal static class Program
         throw new InvalidOperationException($"Processo {processId} permaneceu ativo apos encerramento.");
     }
 
-    private static void CheckQueue(string artifacts, bool parallel)
+    private static void CheckQueue(string artifacts)
     {
         var originalPath = Environment.GetEnvironmentVariable("PATH");
         Environment.SetEnvironmentVariable("PATH", Path.Combine(artifacts, "fake-sdk") + Path.PathSeparator + originalPath);
         try
         {
-            foreach (var apiProject in new[] { "Failure", "Hang", "Cancel" })
+            foreach (var apiProject in new[] { "Api", "Failure", "Hang", "Cancel", "Removed" })
             {
                 using var form = new Form1();
                 _ = form.Handle;
                 using var cancellation = new CancellationTokenSource();
                 var items = (List<ReleaseItem>)typeof(Form1).GetField("_releaseItems", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(form)!;
-                var root = Path.Combine(artifacts, (parallel ? "parallel-" : "queue-") + apiProject);
-                foreach (var (kind, name) in new[] { (ReleaseKind.Api, apiProject == "Cancel" ? "Hang" : apiProject), (ReleaseKind.WindowsForms, "Desktop"), (ReleaseKind.BlazorWeb, "Blazor") })
+                var root = Path.Combine(artifacts, "queue-" + apiProject);
+                var projects = new (ReleaseKind Kind, string Name)[]
                 {
-                    var fileName = parallel && apiProject == "Cancel" && kind == ReleaseKind.WindowsForms ? "Hang" : name;
-                    items.Add(new ReleaseItem(kind, Path.Combine(artifacts, fileName + ".csproj")) { OutputDirectory = Path.Combine(root, name) });
+                    (ReleaseKind.Api, apiProject == "Cancel" ? "Hang" : apiProject),
+                    (ReleaseKind.BlazorWeb, "Blazor"),
+                    (ReleaseKind.BeeonManagerBlazor, "Beeon"),
+                    (ReleaseKind.PrintServer, "Server")
+                };
+                foreach (var (kind, name) in projects)
+                {
+                    if (apiProject == "Removed" && kind == ReleaseKind.Api) continue;
+                    items.Add(new ReleaseItem(kind, WriteProject(root, name, kind)) { OutputDirectory = Path.Combine(root, name) });
                 }
                 typeof(Form1).GetField("_releaseCancellation", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(form, cancellation);
                 typeof(Form1).GetField("_runOptions", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(form, new ReleaseRunOptions { OtherTimeout = TimeSpan.FromSeconds(3), HeartbeatInterval = TimeSpan.FromMilliseconds(100) });
                 if (apiProject == "Cancel") cancellation.CancelAfter(TimeSpan.FromSeconds(2));
-                var methodName = parallel ? "RunReleaseItemsInParallelAsync" : "RunReleaseItemsInQueueAsync";
-                var task = (Task<IReadOnlyCollection<ReleaseRunResult>>)typeof(Form1).GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, [Path.Combine(root, "logs")])!;
+                var task = (Task<IReadOnlyCollection<ReleaseRunResult>>)typeof(Form1).GetMethod("RunReleaseItemsInQueueAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, [Path.Combine(root, "logs")])!;
                 var limit = Stopwatch.StartNew();
                 while (!task.IsCompleted && limit.Elapsed < TimeSpan.FromSeconds(20))
                 {
@@ -268,14 +323,21 @@ internal static class Program
                 }
                 Assert(task.IsCompleted, "Fila deve terminar mesmo com falha ou timeout");
                 var results = task.GetAwaiter().GetResult().ToList();
+                Assert(results.Select(result => result.Item).SequenceEqual(items), "Manter a ordem da lista nos resultados");
                 if (apiProject == "Cancel")
                 {
                     Assert(results.All(result => result.Cancelled), "Cancelar encerra ativos e cancela pendentes");
-                    if (!parallel) Assert(!Directory.Exists(Path.Combine(root, "Desktop")), "Cancelar impede iniciar os proximos projetos");
+                    Assert(items.Skip(1).All(item => item.StartedAt is null), "Cancelar impede iniciar os proximos projetos");
+                }
+                else if (apiProject is "Api" or "Removed")
+                {
+                    Assert(results.All(result => result.Succeeded), "A fila publica todos os itens habilitados");
+                    Assert(results.Select(result => result.LogFile).Distinct().Count() == results.Count, "Cada item preserva seu log completo");
+                    Assert(items.Zip(items.Skip(1)).All(pair => pair.First.FinishedAt <= pair.Second.StartedAt), "Cada publicacao termina antes da proxima");
                 }
                 else
                 {
-                    Assert(!results[0].Succeeded && results[1].Succeeded && results[2].Item.Status == "Bloqueado", "Fila continua e Blazor fica bloqueado apos falha da API");
+                    Assert(!results[0].Succeeded && results[1].Item.Status == "Bloqueado" && results[2].Item.Status == "Bloqueado" && results[3].Succeeded, "Servidor segue na fila se a API falhar e bloquear os dois Blazor");
                 }
             }
         }
@@ -285,11 +347,27 @@ internal static class Program
         }
     }
 
+    private static string WriteProject(string directory, string name, ReleaseKind kind)
+    {
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name + ".csproj");
+        File.WriteAllText(path, $"""
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup>
+                <TargetFramework>{kind.TargetFramework()}</TargetFramework>
+                <UseMaui>{kind is ReleaseKind.MauiAndroid or ReleaseKind.MauiWindows}</UseMaui>
+              </PropertyGroup>
+            </Project>
+            """);
+        return path;
+    }
+
     private static void SaveLayoutPreview(string artifacts)
     {
-        using var form = new Form1 { ClientSize = new Size(1280, 980) };
-        var loadHandler = typeof(Form1).GetMethod("Form1_Load", BindingFlags.NonPublic | BindingFlags.Instance)!.CreateDelegate<EventHandler>(form);
-        form.Load -= loadHandler;
+        using var form = new Form1 { WindowState = FormWindowState.Normal, ClientSize = new Size(1280, 700) };
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        form.Load -= typeof(Form1).GetMethod("Form1_Load", flags)!.CreateDelegate<EventHandler>(form);
+        typeof(Form1).GetMethod("LoadReleaseList", flags)!.Invoke(form, [null]);
         form.ShowInTaskbar = false;
         form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-30000, -30000);

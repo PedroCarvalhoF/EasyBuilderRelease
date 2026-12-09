@@ -50,16 +50,7 @@ internal sealed class LastReleaseSettings
 
     public string? LastReleaseRoot { get; set; }
 
-    public int MauiTimeoutMinutes { get; set; } = 180;
-
     public int OtherTimeoutMinutes { get; set; } = 60;
 
-    public List<LastReleaseProject> Projects { get; set; } = [];
-}
-
-internal sealed class LastReleaseProject
-{
-    public string Kind { get; set; } = "";
-
-    public string ProjectFile { get; set; } = "";
+    public List<string> RemovedReleaseKinds { get; set; } = [];
 }

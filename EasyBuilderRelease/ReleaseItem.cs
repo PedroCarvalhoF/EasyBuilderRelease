@@ -13,12 +13,11 @@ internal sealed class ReleaseItem
     public ReleaseKind Kind { get; }
 
     public string ProjectFile { get; set; }
+    public string Name => Path.GetFileNameWithoutExtension(ProjectFile);
 
     public string OutputDirectory { get; set; }
 
     public string Status { get; set; }
-
-    public string CommandText => Kind.ToCommandText(ProjectFile, OutputDirectory);
 
     public int? ExitCode { get; set; }
 

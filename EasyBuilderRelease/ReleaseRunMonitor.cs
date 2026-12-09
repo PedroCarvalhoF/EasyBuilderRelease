@@ -11,18 +11,16 @@ internal sealed class ReleaseRunMonitor
     private readonly string _logsDirectory;
     private readonly IReadOnlyList<ReleaseItem> _items;
     private readonly ReleaseRunOptions _options;
-    private readonly string _mode;
     private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
     private DateTimeOffset? _finishedAt;
     private string _status = "Executando";
 
-    public ReleaseRunMonitor(string releaseRoot, string logsDirectory, IReadOnlyList<ReleaseItem> items, ReleaseRunOptions options, bool parallel)
+    public ReleaseRunMonitor(string releaseRoot, string logsDirectory, IReadOnlyList<ReleaseItem> items, ReleaseRunOptions options)
     {
         _releaseRoot = releaseRoot;
         _logsDirectory = logsDirectory;
         _items = items;
         _options = options;
-        _mode = parallel ? "Paralelo" : "Em fila";
     }
 
     public DateTimeOffset StartedAt => _startedAt;
@@ -40,7 +38,7 @@ internal sealed class ReleaseRunMonitor
         var snapshot = new ReleaseRunSnapshot
         {
             Status = _status,
-            Mode = _mode,
+            Mode = "Em fila",
             OwnerProcessId = Environment.ProcessId,
             StartedAt = _startedAt,
             UpdatedAt = DateTimeOffset.Now,
