@@ -1,5 +1,7 @@
 # EasyPRO 2026-12-17
 
+Os ZIPs e APKs estão disponíveis para download direto na seção **Assets** da [release EasyPRO de 17/12/2026](https://github.com/PedroCarvalhoF/EasyBuilderRelease/releases/tag/easypro-2026-12-17).
+
 A fila do EasyBuilderRelease publicou os 12 alvos em configuração Release e terminou em 17/12/2026 às 09h13 (horário de Brasília). Todos os alvos retornaram código de saída zero.
 
 | Alvo | Pacote | Bytes |
