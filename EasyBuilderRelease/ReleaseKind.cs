@@ -10,7 +10,13 @@ internal enum ReleaseKind
     PrintServer,
     BlazorWeb,
     WindowsForms,
-    BeeonManagerBlazor
+    BeeonManagerBlazor,
+    BeeonManagerBlazorRelease,
+    EasyIAGestor,
+    BeeonManagerBlazorMonitoramento,
+    AsaasApi,
+    InfinitePayApi,
+    MercadoPagoApi
 }
 
 internal static class ReleaseKindExtensions
@@ -24,6 +30,12 @@ internal static class ReleaseKindExtensions
         ReleaseKind.BlazorWeb => "Blazor WebApp",
         ReleaseKind.WindowsForms => "Windows Forms",
         ReleaseKind.BeeonManagerBlazor => "BeeOn Manager Blazor",
+        ReleaseKind.BeeonManagerBlazorRelease => "BeeOn Manager Blazor Release",
+        ReleaseKind.EasyIAGestor => "EasyIAGestor",
+        ReleaseKind.BeeonManagerBlazorMonitoramento => "BeeOn Manager Blazor Monitoramento",
+        ReleaseKind.AsaasApi => "API Asaas",
+        ReleaseKind.InfinitePayApi => "API InfinitePay",
+        ReleaseKind.MercadoPagoApi => "API Mercado Pago",
         _ => kind.ToString()
     };
 
@@ -36,17 +48,25 @@ internal static class ReleaseKindExtensions
         ReleaseKind.BlazorWeb => "blazor-webapp.log",
         ReleaseKind.WindowsForms => "windows-forms.log",
         ReleaseKind.BeeonManagerBlazor => "beeon-manager-blazor.log",
+        ReleaseKind.BeeonManagerBlazorRelease => "beeon-manager-blazor-release.log",
+        ReleaseKind.EasyIAGestor => "easyiagestor.log",
+        ReleaseKind.BeeonManagerBlazorMonitoramento => "beeon-manager-blazor-monitoramento.log",
+        ReleaseKind.AsaasApi => "asaas-api.log",
+        ReleaseKind.InfinitePayApi => "infinitepay-api.log",
+        ReleaseKind.MercadoPagoApi => "mercado-pago-api.log",
         _ => $"{kind}.log"
     };
 
     public static string TargetFramework(this ReleaseKind kind) => kind switch
     {
-        ReleaseKind.MauiAndroid => "net9.0-android",
-        ReleaseKind.MauiWindows => "net9.0-windows10.0.19041.0",
-        ReleaseKind.Api => "net9.0",
+        ReleaseKind.MauiAndroid => "net10.0-android",
+        ReleaseKind.MauiWindows => "net10.0-windows10.0.19041.0",
         ReleaseKind.PrintServer => "net9.0-windows",
-        ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor => "net9.0",
+        ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazorRelease or ReleaseKind.BeeonManagerBlazorMonitoramento => "net9.0",
+        ReleaseKind.Api or ReleaseKind.BeeonManagerBlazor or ReleaseKind.AsaasApi
+            or ReleaseKind.InfinitePayApi or ReleaseKind.MercadoPagoApi => "net10.0",
         ReleaseKind.WindowsForms => "net9.0-windows",
+        ReleaseKind.EasyIAGestor => "net10.0-windows",
         _ => ""
     };
 
@@ -75,12 +95,8 @@ internal static class ReleaseKindExtensions
                 args.Add("-p:RuntimeIdentifierOverride=win10-x64");
                 break;
             case ReleaseKind.PrintServer:
-                args.Add("--runtime");
-                args.Add("win-x64");
-                args.Add("--self-contained");
-                args.Add("true");
-                break;
             case ReleaseKind.WindowsForms:
+            case ReleaseKind.EasyIAGestor:
                 args.Add("--runtime");
                 args.Add("win-x64");
                 args.Add("--self-contained");

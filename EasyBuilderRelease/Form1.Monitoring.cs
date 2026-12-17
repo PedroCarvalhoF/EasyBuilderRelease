@@ -44,7 +44,7 @@ public partial class Form1
         var active = _releaseItems.FirstOrDefault(item => item.StartedAt is not null && item.FinishedAt is null);
         var finished = _releaseItems.Count(item => item.FinishedAt is not null);
         releaseHealth.Text = $"{_runState} • {finished}/{_releaseItems.Count} finalizados • {(now - _runMonitor.StartedAt):hh\\:mm\\:ss}"
-            + (active is null ? "" : $"\n{active.Name} • PID {active.ProcessId}\nÚltima saída: {active.LastOutputAt?.ToString("HH:mm:ss") ?? "aguardando"}")
+            + (active is null ? "" : $"\n{active.DisplayName} • PID {active.ProcessId}\nÚltima saída: {active.LastOutputAt?.ToString("HH:mm:ss") ?? "aguardando"}")
             + (_monitorSaveError is not null ? $"\nFalha no acompanhamento: {_monitorSaveError}"
                 : active?.NoOutputWarning == true ? "\nAguardando novas mensagens do build." : "");
         releaseHealth.ForeColor = _monitorSaveError is not null || _runState is "Falhou" or "Concluido com falhas" ? Color.DarkRed

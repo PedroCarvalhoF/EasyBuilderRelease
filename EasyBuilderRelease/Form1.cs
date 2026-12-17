@@ -631,7 +631,7 @@ namespace EasyBuilderRelease
 
             foreach (var result in results)
             {
-                builder.AppendLine($"- {result.Item.Name}");
+                builder.AppendLine($"- {result.Item.DisplayName}");
                 builder.AppendLine($"  Projeto: {result.Item.ProjectFile}");
                 builder.AppendLine($"  Saida: {result.Item.OutputDirectory}");
                 builder.AppendLine($"  Log: {result.LogFile}");

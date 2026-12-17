@@ -64,7 +64,7 @@ internal sealed partial class ReleaseRunner
             var arguments = item.Kind.BuildDotnetArguments(projectFile, item.OutputDirectory);
             commandText = arguments.ToCommandText();
             WriteLine(commandText, true);
-            writeSummaryLog($"{item.Name}: iniciado; limite {options.TimeoutFor(item.Kind).TotalMinutes:F0} min.");
+            writeSummaryLog($"{item.DisplayName}: iniciado; limite {options.TimeoutFor(item.Kind).TotalMinutes:F0} min.");
             var startInfo = new ProcessStartInfo
             {
                 FileName = "dotnet",
@@ -202,7 +202,7 @@ internal sealed partial class ReleaseRunner
         item.FinishedAt = item.LastHeartbeatAt = DateTimeOffset.Now;
         item.Message = error;
         item.Status = timedOut ? "Tempo esgotado" : cancelled ? "Cancelado" : exitCode == 0 ? "Concluido" : "Falhou";
-        writeSummaryLog($"{item.Name}: {item.Status} ({stopwatch.Elapsed.TotalSeconds:F1} s). {error}");
+        writeSummaryLog($"{item.DisplayName}: {item.Status} ({stopwatch.Elapsed.TotalSeconds:F1} s). {error}");
         return new ReleaseRunResult
         {
             Item = item,

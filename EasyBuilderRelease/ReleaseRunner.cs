@@ -6,7 +6,7 @@ internal sealed partial class ReleaseRunner
 {
     private static string ResolvePublishProject(ReleaseItem item)
     {
-        if (item.Kind != ReleaseKind.PrintServer || !Path.GetExtension(item.ProjectFile).Equals(".slnx", StringComparison.OrdinalIgnoreCase))
+        if (!Path.GetExtension(item.ProjectFile).Equals(".slnx", StringComparison.OrdinalIgnoreCase))
         {
             return item.ProjectFile;
         }
@@ -72,13 +72,15 @@ internal sealed partial class ReleaseRunner
             return ReleaseValidationResult.Fail($"{kind.DisplayName()} exige <UseMaui>true</UseMaui>.");
         }
 
-        if ((kind is ReleaseKind.Api or ReleaseKind.PrintServer or ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor)
-            && !sdk.Contains("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase))
+        var requiresWebSdk = kind is ReleaseKind.Api or ReleaseKind.PrintServer or ReleaseKind.BlazorWeb
+            or ReleaseKind.BeeonManagerBlazor or ReleaseKind.BeeonManagerBlazorRelease or ReleaseKind.BeeonManagerBlazorMonitoramento
+            or ReleaseKind.AsaasApi or ReleaseKind.InfinitePayApi or ReleaseKind.MercadoPagoApi;
+        if (requiresWebSdk && !sdk.Contains("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase))
         {
             return ReleaseValidationResult.Fail($"{kind.DisplayName()} exige Project Sdk=\"Microsoft.NET.Sdk.Web\".");
         }
 
-        if (kind is ReleaseKind.WindowsForms && !useWindowsForms)
+        if ((kind is ReleaseKind.WindowsForms or ReleaseKind.EasyIAGestor) && !useWindowsForms)
         {
             return ReleaseValidationResult.Fail($"{kind.DisplayName()} exige <UseWindowsForms>true</UseWindowsForms>.");
         }

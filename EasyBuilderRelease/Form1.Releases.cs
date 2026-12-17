@@ -6,12 +6,21 @@ public partial class Form1
 {
     private const int MaxVisibleLogCharacters = 120_000;
     private const string EasyProDirectory = @"C:\Users\PEDRO\Desktop\EasyPRO";
+    private const string EasyManagerAppProject = @"EasyManagerApp\EasyManagerApp\EasyManagerApp.csproj";
     private static readonly (ReleaseKind Kind, string Path)[] DefaultReleaseQueue =
     [
         (ReleaseKind.Api, @"EasyLoginBase\EasyLoginBase\EasyLoginBase.csproj"),
         (ReleaseKind.BlazorWeb, @"EasyLoginBase\EasyLoginBase.WebAppBlazor2\EasyLoginBase.WebAppBlazor2.csproj"),
         (ReleaseKind.BeeonManagerBlazor, @"EasyLoginBase\EasyManager.BeeonManagerBlazor\EasyManager.BeeonManagerBlazor.csproj"),
-        (ReleaseKind.PrintServer, @"EasyManagerServidorImpressoras\EasyManagerServidorImpressoras.slnx")
+        (ReleaseKind.PrintServer, @"EasyManagerServidorImpressoras\EasyManagerServidorImpressoras.slnx"),
+        (ReleaseKind.BeeonManagerBlazorRelease, @"EasyLoginBase\EasyManager.BeeonManagerBlazor.Release\EasyManager.BeeonManagerBlazor.Release.csproj"),
+        (ReleaseKind.EasyIAGestor, @"EasyIAGestor\EasyIAGestor.slnx"),
+        (ReleaseKind.BeeonManagerBlazorMonitoramento, @"EasyLoginBase\EasyManager.BeeonManagerBlazor.Monitoramento\EasyManager.BeeonManagerBlazor.Monitoramento.csproj"),
+        (ReleaseKind.AsaasApi, @"EasyLoginBase\EasyManager.Integrations.Asaas.Api\EasyManager.Integrations.Asaas.Api.csproj"),
+        (ReleaseKind.InfinitePayApi, @"EasyLoginBase\EasyManager.Integrations.InfinitePay.Api\EasyManager.Integrations.InfinitePay.Api.csproj"),
+        (ReleaseKind.MercadoPagoApi, @"EasyLoginBase\EasyManager.Integrations.MercadoPago.Api\EasyManager.Integrations.MercadoPago.Api.csproj"),
+        (ReleaseKind.MauiAndroid, EasyManagerAppProject),
+        (ReleaseKind.MauiWindows, EasyManagerAppProject)
     ];
 
     private readonly ReleaseRunner _releaseRunner = new();
@@ -111,7 +120,7 @@ public partial class Form1
         releaseList.Items.Remove(row);
         UpdateReleaseButtons();
         SaveReleaseSettings();
-        AppendSummary($"{item.Name} removido da lista.");
+        AppendSummary($"{item.DisplayName} removido da lista.");
     }
 
     private void SaveReleaseSettings()
@@ -145,7 +154,7 @@ public partial class Form1
             releaseList.Items.Clear();
             foreach (var item in _releaseItems)
             {
-                var row = new ListViewItem([item.Name, item.Status])
+                var row = new ListViewItem([item.DisplayName, item.Status])
                 {
                     Tag = item,
                     ToolTipText = $"{item.ProjectFile}\nSaída: {item.OutputDirectory}"
@@ -279,7 +288,8 @@ public partial class Form1
                 continue;
             }
 
-            if (apiFailed && item.Kind is ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor)
+            if (apiFailed && item.Kind is ReleaseKind.BlazorWeb or ReleaseKind.BeeonManagerBlazor
+                or ReleaseKind.BeeonManagerBlazorRelease or ReleaseKind.BeeonManagerBlazorMonitoramento)
             {
                 results.Add(CreateSkippedReleaseResult(item, logsDirectory, "A publicação da API falhou."));
                 continue;
@@ -315,7 +325,7 @@ public partial class Form1
     {
         var logFile = Path.Combine(logsDirectory, item.Kind.LogFileName());
         UpdateItemStatus(item, cancelled ? "Cancelado" : "Bloqueado");
-        var line = $"[{DateTime.Now:HH:mm:ss}] {item.Name}: {item.Status}. {reason}";
+        var line = $"[{DateTime.Now:HH:mm:ss}] {item.DisplayName}: {item.Status}. {reason}";
         AppendLog(line);
 
         try

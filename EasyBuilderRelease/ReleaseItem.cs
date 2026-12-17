@@ -14,6 +14,12 @@ internal sealed class ReleaseItem
 
     public string ProjectFile { get; set; }
     public string Name => Path.GetFileNameWithoutExtension(ProjectFile);
+    public string DisplayName => Kind switch
+    {
+        ReleaseKind.MauiAndroid => $"{Name} (Android)",
+        ReleaseKind.MauiWindows => $"{Name} (Windows)",
+        _ => Name
+    };
 
     public string OutputDirectory { get; set; }
 

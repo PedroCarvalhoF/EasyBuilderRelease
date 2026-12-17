@@ -123,17 +123,31 @@ internal static class Program
         var load = type.GetMethod("LoadReleaseList", flags)!;
         var rows = (ListView)type.GetField("releaseList", flags)!.GetValue(form)!;
         _ = rows.Handle;
-        var expected = new[] { "EasyLoginBase", "EasyLoginBase.WebAppBlazor2", "EasyManager.BeeonManagerBlazor", "EasyManagerServidorImpressoras" };
+        var expected = new[]
+        {
+            "EasyLoginBase", "EasyLoginBase.WebAppBlazor2", "EasyManager.BeeonManagerBlazor", "EasyManagerServidorImpressoras",
+            "EasyManager.BeeonManagerBlazor.Release", "EasyIAGestor", "EasyManager.BeeonManagerBlazor.Monitoramento",
+            "EasyManager.Integrations.Asaas.Api", "EasyManager.Integrations.InfinitePay.Api", "EasyManager.Integrations.MercadoPago.Api",
+            "EasyManagerApp (Android)", "EasyManagerApp (Windows)"
+        };
         string[] VisibleNames() => rows.Items.Cast<ListViewItem>().Select(row => row.Text).ToArray();
 
         load.Invoke(form, [null]);
         Assert(VisibleNames().SequenceEqual(expected), "Fila fixa na ordem solicitada");
         Assert(((ReleaseItem)rows.Items[3].Tag!).ProjectFile.EndsWith("EasyManagerServidorImpressoras.slnx"), "Fila usa a solucao do servidor");
-        rows.Items[2].Selected = true;
+        Assert(((ReleaseItem)rows.Items[5].Tag!).ProjectFile.EndsWith("EasyIAGestor.slnx"), "Fila usa a solucao do EasyIAGestor");
+        var android = (ReleaseItem)rows.Items[^2].Tag!;
+        var windows = (ReleaseItem)rows.Items[^1].Tag!;
+        Assert(android.ProjectFile == windows.ProjectFile && android.OutputDirectory == Path.Combine("EasyManagerApp", "Android")
+            && windows.OutputDirectory == Path.Combine("EasyManagerApp", "Windows"), "MAUI compartilha o projeto e separa as saidas por plataforma");
+        rows.Items[^1].Selected = true;
         type.GetMethod("RemoveSelectedItem", flags)!.Invoke(form, null);
-        Assert(VisibleNames().SequenceEqual(expected.Where((_, index) => index != 2)), "Remover somente o item selecionado");
+        Assert(VisibleNames().SequenceEqual(expected.SkipLast(1)), "Remover somente a plataforma selecionada");
+        rows.Items.Cast<ListViewItem>().Single(row => row.Text == "EasyManager.Integrations.InfinitePay.Api").Selected = true;
+        type.GetMethod("RemoveSelectedItem", flags)!.Invoke(form, null);
         load.Invoke(form, [store.Load().RemovedReleaseKinds]);
-        Assert(rows.Items.Count == 3, "Reabrir sem o item removido");
+        Assert(VisibleNames().SequenceEqual(expected.SkipLast(1).Where(name => name != "EasyManager.Integrations.InfinitePay.Api")),
+            "Reabrir sem os itens removidos e manter as outras integracoes");
         type.GetMethod("RestoreReleaseList", flags)!.Invoke(form, null);
         Assert(VisibleNames().SequenceEqual(expected) && store.Load().RemovedReleaseKinds.Count == 0, "Restaurar a fila completa na ordem original");
     }
@@ -304,19 +318,41 @@ internal static class Program
                     (ReleaseKind.Api, apiProject == "Cancel" ? "Hang" : apiProject),
                     (ReleaseKind.BlazorWeb, "Blazor"),
                     (ReleaseKind.BeeonManagerBlazor, "Beeon"),
-                    (ReleaseKind.PrintServer, "Server")
+                    (ReleaseKind.PrintServer, "Server"),
+                    (ReleaseKind.BeeonManagerBlazorRelease, "Beeon.Release"),
+                    (ReleaseKind.EasyIAGestor, "EasyIAGestor"),
+                    (ReleaseKind.BeeonManagerBlazorMonitoramento, "EasyManager.BeeonManagerBlazor.Monitoramento"),
+                    (ReleaseKind.AsaasApi, "EasyManager.Integrations.Asaas.Api"),
+                    (ReleaseKind.InfinitePayApi, "EasyManager.Integrations.InfinitePay.Api"),
+                    (ReleaseKind.MercadoPagoApi, "EasyManager.Integrations.MercadoPago.Api"),
+                    (ReleaseKind.MauiAndroid, "EasyManagerApp"),
+                    (ReleaseKind.MauiWindows, "EasyManagerApp")
                 };
                 foreach (var (kind, name) in projects)
                 {
                     if (apiProject == "Removed" && kind == ReleaseKind.Api) continue;
-                    items.Add(new ReleaseItem(kind, WriteProject(root, name, kind)) { OutputDirectory = Path.Combine(root, name) });
+                    var projectFile = WriteProject(root, name, kind);
+                    if (kind == ReleaseKind.EasyIAGestor)
+                    {
+                        projectFile = Path.ChangeExtension(projectFile, ".slnx");
+                        File.WriteAllText(projectFile, """<Solution><Project Path="EasyIAGestor.csproj" /></Solution>""");
+                    }
+
+                    var item = new ReleaseItem(kind, projectFile);
+                    item.OutputDirectory = Path.Combine(root, "output", item.OutputDirectory);
+                    items.Add(item);
                 }
                 typeof(Form1).GetField("_releaseCancellation", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(form, cancellation);
-                typeof(Form1).GetField("_runOptions", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(form, new ReleaseRunOptions { OtherTimeout = TimeSpan.FromSeconds(3), HeartbeatInterval = TimeSpan.FromMilliseconds(100) });
+                var options = new ReleaseRunOptions
+                {
+                    OtherTimeout = TimeSpan.FromSeconds(15),
+                    HeartbeatInterval = TimeSpan.FromMilliseconds(100)
+                };
+                typeof(Form1).GetField("_runOptions", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(form, options);
                 if (apiProject == "Cancel") cancellation.CancelAfter(TimeSpan.FromSeconds(2));
                 var task = (Task<IReadOnlyCollection<ReleaseRunResult>>)typeof(Form1).GetMethod("RunReleaseItemsInQueueAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(form, [Path.Combine(root, "logs")])!;
                 var limit = Stopwatch.StartNew();
-                while (!task.IsCompleted && limit.Elapsed < TimeSpan.FromSeconds(20))
+                while (!task.IsCompleted && limit.Elapsed < TimeSpan.FromSeconds(90))
                 {
                     Application.DoEvents();
                     Thread.Sleep(10);
@@ -331,13 +367,27 @@ internal static class Program
                 }
                 else if (apiProject is "Api" or "Removed")
                 {
-                    Assert(results.All(result => result.Succeeded), "A fila publica todos os itens habilitados");
+                    var failures = results.Where(result => !result.Succeeded)
+                        .Select(result => $"{result.Item.DisplayName} ({result.ErrorMessage})").ToArray();
+                    Assert(failures.Length == 0, $"A fila publica todos os itens habilitados. Falhas: {string.Join(", ", failures)}");
                     Assert(results.Select(result => result.LogFile).Distinct().Count() == results.Count, "Cada item preserva seu log completo");
                     Assert(items.Zip(items.Skip(1)).All(pair => pair.First.FinishedAt <= pair.Second.StartedAt), "Cada publicacao termina antes da proxima");
+                    var easyIAGestor = results.Single(result => result.Item.Kind == ReleaseKind.EasyIAGestor);
+                    Assert(easyIAGestor.CommandText.Contains("EasyIAGestor.csproj") && easyIAGestor.CommandText.Contains("-f net10.0-windows --runtime win-x64 --self-contained true"), "EasyIAGestor publica o projeto WinForms da solucao");
+                    Assert(results.Where(result => result.Item.Kind is ReleaseKind.Api or ReleaseKind.BeeonManagerBlazor)
+                        .All(result => result.CommandText.Contains("-f net10.0 -o")), "API principal e BeeOn Manager publicam com .NET 10");
+                    Assert(results[^6].CommandText.Contains("EasyManager.BeeonManagerBlazor.Monitoramento.csproj")
+                        && results[^6].CommandText.Contains("-f net9.0 -o"), "Monitoramento publica com .NET 9");
+                    Assert(results.SkipLast(2).TakeLast(3).All(result => result.CommandText.Contains(result.Item.Name + ".csproj")
+                        && result.CommandText.Contains("-f net10.0 -o")), "As tres APIs de integracao publicam com .NET 10");
+                    Assert(results[^2].CommandText.Contains("-f net10.0-android -p:AndroidPackageFormat=apk") && results[^1].CommandText.Contains("-f net10.0-windows10.0.19041.0 -p:WindowsPackageType=None -p:RuntimeIdentifierOverride=win10-x64"), "Publicar MAUI com .NET 10 e as opcoes de cada plataforma");
                 }
                 else
                 {
-                    Assert(!results[0].Succeeded && results[1].Item.Status == "Bloqueado" && results[2].Item.Status == "Bloqueado" && results[3].Succeeded, "Servidor segue na fila se a API falhar e bloquear os dois Blazor");
+                    Assert(!results[0].Succeeded && results[1].Item.Status == "Bloqueado" && results[2].Item.Status == "Bloqueado"
+                        && results[4].Item.Status == "Bloqueado" && results[6].Item.Status == "Bloqueado"
+                        && results[3].Succeeded && results[5].Succeeded && results.Skip(7).All(result => result.Succeeded),
+                        "As publicacoes independentes seguem se a API falhar e bloquear os Blazor");
                 }
             }
         }
@@ -351,11 +401,18 @@ internal static class Program
     {
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, name + ".csproj");
+        var isMaui = kind is ReleaseKind.MauiAndroid or ReleaseKind.MauiWindows;
+        var isWindowsForms = kind is ReleaseKind.WindowsForms or ReleaseKind.EasyIAGestor;
+        var sdk = isWindowsForms || isMaui ? "Microsoft.NET.Sdk" : "Microsoft.NET.Sdk.Web";
+        var targets = isMaui
+            ? $"<TargetFrameworks>{ReleaseKind.MauiAndroid.TargetFramework()};{ReleaseKind.MauiWindows.TargetFramework()}</TargetFrameworks>"
+            : $"<TargetFramework>{kind.TargetFramework()}</TargetFramework>";
         File.WriteAllText(path, $"""
-            <Project Sdk="Microsoft.NET.Sdk.Web">
+            <Project Sdk="{sdk}">
               <PropertyGroup>
-                <TargetFramework>{kind.TargetFramework()}</TargetFramework>
-                <UseMaui>{kind is ReleaseKind.MauiAndroid or ReleaseKind.MauiWindows}</UseMaui>
+                {targets}
+                <UseMaui>{isMaui}</UseMaui>
+                <UseWindowsForms>{isWindowsForms}</UseWindowsForms>
               </PropertyGroup>
             </Project>
             """);

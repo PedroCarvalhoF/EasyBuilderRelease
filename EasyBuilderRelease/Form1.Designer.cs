@@ -52,8 +52,8 @@ partial class Form1
             View = View.Details,
             ContextMenuStrip = removeMenu
         };
-        releaseList.Columns.Add("Projeto", 278);
-        releaseList.Columns.Add("Status", 132);
+        releaseList.Columns.Add("Projeto", 300);
+        releaseList.Columns.Add("Status", 120);
         releaseList.SelectedIndexChanged += (_, _) => UpdateReleaseButtons();
         releaseList.KeyDown += ReleaseList_KeyDown;
 
@@ -67,7 +67,7 @@ partial class Form1
         cancelReleaseButton.Click += CancelRelease;
 
         releaseTimeout = new NumericUpDown { Minimum = 1, Maximum = 1440, Value = 60, Width = 72 };
-        var timeoutLabel = new Label { Text = "Limite por release (min)", AutoSize = true, Margin = new Padding(0, 7, 8, 0) };
+        var timeoutLabel = new Label { Text = "Limite fora do MAUI (min)", AutoSize = true, Margin = new Padding(0, 7, 8, 0) };
         var timeoutPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
         timeoutPanel.Controls.AddRange([timeoutLabel, releaseTimeout]);
 
